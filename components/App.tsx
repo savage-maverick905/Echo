@@ -36,14 +36,14 @@ function Hl({ text, terms }: { text: string; terms: string[] }) {
   return <>{text.split(re).map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p))}</>;
 }
 
-function exportMsgs(list: Msg[], fmt: 'txt' | 'json', what: 'conversation' | 'search', q: string) {
+function exportMsgs(list: Msg[], fmt: 'txt' | 'json', what: 'conversation' | 'search', q: string, name: string) {
   const now = Date.now();
   const body = fmt === 'json'
     ? JSON.stringify({
-        app: 'Hie Echo', conversation: 'My Space', exportedAt: new Date(now).toISOString(), ...(what === 'search' ? { query: q } : {}), count: list.length,
+        app: 'Hie Echo', conversation: name, exportedAt: new Date(now).toISOString(), ...(what === 'search' ? { query: q } : {}), count: list.length,
         messages: list.map((m) => ({ id: m.id, text: m.text, createdAt: new Date(m.createdAt).toISOString(), updatedAt: new Date(m.updatedAt).toISOString(), edited: m.edited })),
       }, null, 2)
-    : `Hie Echo - My Space${what === 'search' ? ` (search: "${q}")` : ''}\nExported ${stamp(now)}, ${list.length} messages\n\n` +
+    : `Hie Echo - ${name}${what === 'search' ? ` (search: "${q}")` : ''}\nExported ${stamp(now)}, ${list.length} messages\n\n` +
       list.map((m) => `[${stamp(m.createdAt)}]${m.edited ? ` (edited ${stamp(m.updatedAt)})` : ''} ${m.text.replace(/\n/g, '\n    ')}`).join('\n') + '\n';
   const url = URL.createObjectURL(new Blob([body], { type: fmt === 'json' ? 'application/json' : 'text/plain' }));
   const a = document.createElement('a');
@@ -83,7 +83,7 @@ function Lock({ rec, onOk }: { rec: PinRec; onOk: () => void }) {
       <form onSubmit={go}>
         <img src="/icons/icon-192.png" width={72} height={72} alt="" />
         <h1>Hie Echo</h1>
-        <p>Enter your PIN to open My Space</p>
+        <p>Enter your PIN to continue</p>
         <input type="password" inputMode="numeric" autoComplete="off" autoFocus maxLength={8} value={v} onChange={(e) => { setV(e.target.value.replace(/\D/g, '')); setMsg(''); }} aria-label="PIN" />
         <div className="err">{msg}</div>
         <button className="btn pri" disabled={busy || !v}>Unlock</button>
@@ -143,6 +143,9 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [flash, setFlash] = useState('');
   const [install, setInstall] = useState<any>(null);
+  const [name, setName] = useState('My Space');
+  const [dp, setDp] = useState<string | null>(null);
+  const displayName = name.trim() || 'My Space';
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -185,10 +188,11 @@ export default function App() {
 
   useEffect(() => {
     (async () => {
-      const [p, i, k, l] = await Promise.all([getMeta<PinRec>('pin'), getMeta<number>('idle'), getMeta<string>('syncKey'), getMeta<number>('lastSync')]);
+      const [p, i, k, l, pr] = await Promise.all([getMeta<PinRec>('pin'), getMeta<number>('idle'), getMeta<string>('syncKey'), getMeta<number>('lastSync'), getMeta<{ name: string; dp: string | null }>('profile')]);
       if (p) { setPin(p); setLocked(true); }
       if (i !== undefined) setIdle(i);
       setKey(k ?? ''); setLast(l ?? 0);
+      if (pr) { setName(pr.name); setDp(pr.dp); }
       await refresh();
     })().catch(() => note('Local storage is unavailable in this browser')).finally(() => setReady(true));
     if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -209,6 +213,19 @@ export default function App() {
       clearInterval(iv); clearTimeout(syncT.current);
     };
   }, [runSync]);
+
+  // Keep the app exactly as tall as the visible area, so the keyboard never pushes the header off screen.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const fit = () => {
+      document.documentElement.style.setProperty('--app-h', vv.height + 'px');
+      if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+    };
+    fit();
+    vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit);
+    return () => { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); };
+  }, []);
 
   const lockNow = () => {
     setSettings(false); setSheet(null); setSearching(false); setQ(''); setPinMode(null); setClearAsk(false); setLocked(true);
@@ -275,11 +292,25 @@ export default function App() {
     setTimeout(() => setFlash(''), 2200);
   };
   const savePin = async (r: PinRec | null) => { await setMeta('pin', r); setPin(r); setPinMode(null); note(r ? 'PIN saved' : 'PIN disabled'); };
+  const saveProfile = (n: string, d: string | null) => { setName(n); setDp(d); setMeta('profile', { name: n, dp: d }).catch(() => note('Could not save profile')); };
+  const pickDp = (f?: File) => {
+    if (!f) return;
+    const img = new Image(), url = URL.createObjectURL(f);
+    img.onload = () => {
+      const c = document.createElement('canvas'), m = Math.min(img.width, img.height);
+      c.width = c.height = 256;
+      c.getContext('2d')!.drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, 256, 256);
+      URL.revokeObjectURL(url);
+      saveProfile(name, c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); note('Could not read that image'); };
+    img.src = url;
+  };
   const saveKey = async () => { await setMeta('syncKey', key.trim()); fails.current = 0; note('Sync key saved'); runSync(); };
   const syncNow = () => { if (!navigator.onLine) return note('You are offline. Changes are saved locally.'); fails.current = 0; runSync(); };
   const doExport = (list: Msg[], fmt: 'txt' | 'json', what: 'conversation' | 'search') => {
     if (!list.length) return note('Nothing to export');
-    exportMsgs(list, fmt, what, q); note('Exported');
+    exportMsgs(list, fmt, what, q, displayName); note('Exported');
   };
 
   if (!ready) return <main className="lock"><img src="/icons/icon-192.png" width={72} height={72} alt="Hie Echo" /></main>;
@@ -298,13 +329,16 @@ export default function App() {
           <button className="ib" aria-label="Settings" onClick={() => setSettings(true)}><Ic n="sliders" /></button>
         </div>
         <div className="conv">
-          <div><h1>My Space</h1><small>{visible.length} {visible.length === 1 ? 'message' : 'messages'}{online ? '' : ' (offline)'}</small></div>
+          <div className="who">
+            <button className="av" aria-label="Profile settings" onClick={() => setSettings(true)}><img src={dp || '/icons/icon-192.png'} alt="" /></button>
+            <div><h1>{displayName}</h1><small>{visible.length} {visible.length === 1 ? 'message' : 'messages'}{online ? '' : ' (offline)'}</small></div>
+          </div>
           <button className={'pill ' + cls} onClick={() => setSettings(true)} aria-label={'Sync status: ' + status}><i />{status}</button>
         </div>
         {searching && (
           <div className="search">
             <Ic n="search" s={18} />
-            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search My Space" enterKeyHint="search" aria-label="Search messages" />
+            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${displayName}`} enterKeyHint="search" aria-label="Search messages" />
             {q && <button className="ib sm" aria-label="Clear search" onClick={() => setQ('')}><Ic n="x" s={16} /></button>}
           </div>
         )}
@@ -373,6 +407,18 @@ export default function App() {
 
       {settings && (
         <Modal title="Settings" onClose={() => setSettings(false)}>
+          <section className="first">
+            <h3>Profile</h3>
+            <div className="prof">
+              <span className="av lg"><img src={dp || '/icons/icon-192.png'} alt="" /></span>
+              <div className="btns">
+                <label className="btn">Choose photo<input type="file" accept="image/*" hidden onChange={(e) => { pickDp(e.target.files?.[0]); e.target.value = ''; }} /></label>
+                {dp && <button className="btn" onClick={() => saveProfile(name, null)}>Use default</button>}
+              </div>
+            </div>
+            <label className="fld">Conversation name<input value={name} maxLength={30} placeholder="My Space" onChange={(e) => saveProfile(e.target.value, dp)} /></label>
+            <p className="hint">Name and photo are kept on this device.</p>
+          </section>
           <section>
             <h3>Security</h3>
             <p className="hint">{pin ? 'PIN protection is on.' : 'Add an optional PIN to lock Hie Echo.'}</p>
